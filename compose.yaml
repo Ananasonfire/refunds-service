@@ -1,0 +1,83 @@
+x-app: &app
+  build: .
+
+x-refunds-url: &refunds-url "postgresql+psycopg://refunds_app:refunds-app-local@postgres:5432/refunds"
+x-provider-url: &provider-url "postgresql+psycopg://refunds_provider:refunds-provider-local@postgres:5432/payment_simulator"
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: refunds
+      POSTGRES_USER: refunds
+      POSTGRES_PASSWORD: refunds-local
+    ports:
+      - "127.0.0.1:${REFUNDS_DB_PORT:-55432}:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "refunds", "-d", "refunds"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - refund_data:/var/lib/postgresql
+
+  setup:
+    <<: *app
+    command: ["python", "docker/setup.py"]
+    environment:
+      REFUNDS_ADMIN_DATABASE_URL: "postgresql+psycopg://refunds:refunds-local@postgres:5432/refunds"
+      REFUNDS_DATABASE_URL: *refunds-url
+      REFUNDS_PROVIDER_DATABASE_URL: *provider-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    command: ["python", "-m", "uvicorn", "refunds_service.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      REFUNDS_DATABASE_URL: *refunds-url
+      REFUNDS_OPERATOR_TOKENS: '{"support-01":"local-demo-token"}'
+      REFUNDS_ESCALATION_SECONDS: "${REFUNDS_ESCALATION_SECONDS:-900}"
+    ports:
+      - "127.0.0.1:${REFUNDS_API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+
+  simulator:
+    <<: *app
+    command: ["python", "-m", "uvicorn", "payment_simulator.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      REFUNDS_PROVIDER_DATABASE_URL: *provider-url
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/healthz', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "refunds_service.worker"]
+    environment:
+      REFUNDS_DATABASE_URL: *refunds-url
+      REFUNDS_PROVIDER_URL: "http://simulator:8001"
+      REFUNDS_LEASE_SECONDS: "${REFUNDS_LEASE_SECONDS:-30}"
+      REFUNDS_RETRY_MIN_SECONDS: "${REFUNDS_RETRY_MIN_SECONDS:-1}"
+      REFUNDS_RETRY_MAX_SECONDS: "${REFUNDS_RETRY_MAX_SECONDS:-60}"
+      REFUNDS_ESCALATION_SECONDS: "${REFUNDS_ESCALATION_SECONDS:-900}"
+      REFUNDS_SLOW_RETRY_SECONDS: "${REFUNDS_SLOW_RETRY_SECONDS:-300}"
+    depends_on:
+      simulator:
+        condition: service_healthy
+
+volumes:
+  refund_data:

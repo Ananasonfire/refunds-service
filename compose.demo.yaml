@@ -1,0 +1,19 @@
+services:
+  fault-proxy:
+    build: .
+    command: ["python", "docker/drop_provider_reply.py"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8010/healthz', timeout=2).close()"]
+      interval: 1s
+      timeout: 3s
+      retries: 15
+    depends_on:
+      simulator:
+        condition: service_healthy
+
+  worker:
+    environment:
+      REFUNDS_PROVIDER_URL: "${REFUNDS_DEMO_PROVIDER_URL:-http://fault-proxy:8010}"
+    depends_on:
+      fault-proxy:
+        condition: service_healthy
