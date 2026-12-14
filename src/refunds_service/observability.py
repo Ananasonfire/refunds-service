@@ -47,7 +47,7 @@ def metrics_text(engine: Engine, escalation_age: int) -> str:
             """),
             {"threshold": escalation_age},
         ).one()
-        events = dict(
+        events: dict[str, int] = dict(
             connection.execute(text("SELECT event, total FROM refund_worker_events")).tuples().all()
         )
     lines = [
